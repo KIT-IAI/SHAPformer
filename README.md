@@ -68,22 +68,9 @@ plot_explanation(explanation)  # needs shapformer[plot]
 
 See the [example notebooks](#demos) for complete examples.
 
-## Development
-
-To work on the code, clone the repository and install it in editable mode with all extras:
-
-```bash
-git clone https://github.com/KIT-IAI/SHAPformer.git
-cd SHAPformer
-pip install -e ".[examples,test]"
-pytest
-```
-
-The notebooks then use the code of the repository instead of a release; their first cell prints the version and the location of the package they use.
-
 ## Datasets
 
-The datasets used in the paper can be downloaded via this link: [data.zip](https://bwsyncandshare.kit.edu/s/22JeaRwgGTqxNyS). It contains:
+The datasets used in the paper can be downloaded via this link: [data.zip](https://drive.google.com/file/d/16mawim_Ps1dqkB9b5FoStMNYDWpQ73pc/view?usp=sharing). It contains:
 
 - the synthetic dataset with ground truth explanations,
 - the real-world dataset with the electrical load of TransnetBW (original source: [OPSD](https://data.open-power-system-data.org/time_series/2020-10-06)) and weather data (original source: [Copernicus](https://cds.climate.copernicus.eu/datasets/sis-energy-derived-reanalysis)).
@@ -125,3 +112,14 @@ They save trained models in the folder `models/` of the repository.
 - **Plots:** [plot.py](https://github.com/KIT-IAI/SHAPformer/blob/main/src/shapformer/plot.py) plots single explanations (`plot_explanation`) and dependence plots over many explanations (`plot_dependence`).
 - **Example notebooks:** dataframe interface on TransnetBW, EPF-DE, solar and bike sharing data (see [Demos](#demos)).
 - **Python package:** SHAPformer can be installed with `pip install shapformer` (version 1.0.0). The plots are optional (`shapformer[plot]`), and a test suite checks the explanations, the masking and the training.
+
+## Development
+
+To work on the code, clone the repository and install it in editable mode with all extras:
+
+```bash
+git clone https://github.com/KIT-IAI/SHAPformer.git
+cd SHAPformer
+pip install -e ".[examples,test]"
+pytest
+```
