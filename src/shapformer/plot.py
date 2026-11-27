@@ -6,6 +6,7 @@ import pandas as pd
 try:
     import matplotlib.pyplot as plt
     from matplotlib.colors import XKCD_COLORS
+    from matplotlib.ticker import FuncFormatter
 except ImportError as error:
     raise ImportError("Plotting needs matplotlib, which is an optional dependency of shapformer. "
                       "Install it with: pip install \"shapformer[plot]\"") from error
@@ -22,6 +23,10 @@ FEATURE_COLORS = {
     "hour_of_day": xkcd_color("pink"),
     "quarter_of_day": xkcd_color("pink"),
     "day_of_week": xkcd_color("magenta"),
+    # feature names of the JSON data of version 0.1.0 (TransnetBW and synthetic data)
+    "hourofday": xkcd_color("pink"),
+    "dayofweek": xkcd_color("magenta"),
+    "T": xkcd_color("orange"),
     "month": xkcd_color("yellow"),
     "holiday": xkcd_color("brown"),
     "temperature": xkcd_color("orange"),
@@ -154,11 +159,48 @@ def format_duration(duration: pd.Timedelta) -> str:
     return f"{duration / pd.Timedelta(minutes=1):g} min"
 
 
+def has_timestamps(index) -> bool:
+    # whether an index holds timestamps (or strings of them), as opposed to positions such as 0, 1, 2, ...
+    if index is None or len(index) == 0:
+        return False
+    if isinstance(index, pd.DatetimeIndex):
+        return True
+    if pd.api.types.is_numeric_dtype(index) or pd.api.types.is_bool_dtype(index):
+        return False
+    try:
+        _timestamps(index)
+    except (ValueError, TypeError):
+        return False
+    return True
+
+
+def _forecast_index(explanation: Dict):
+    # the index of the forecasted time steps, from the first of base, prediction and shap_values that has one
+    for name in ("base", "prediction", "shap_values"):
+        values = explanation.get(name)
+        if isinstance(values, (pd.Series, pd.DataFrame)):
+            return values.index
+    return None
+
+
+def _time_unit(step: pd.Timedelta, horizon: int):
+    # the unit of the time axis: days for daily (or coarser) data, else hours, or minutes for forecasts under 2 hours
+    if step >= pd.Timedelta(days=1):
+        return "days", pd.Timedelta(days=1)
+    if step * horizon >= pd.Timedelta(hours=2):
+        return "h", pd.Timedelta(hours=1)
+    return "min", pd.Timedelta(minutes=1)
+
+
 def plot_day_end_lines(ax, index):
-    # dashed lines at the starts of the days and the names of the days, from the timestamps of the forecast
+    # dashed lines at the starts of the days and the names of the days, from the timestamps of the forecast;
+    # nothing for daily (or coarser) data, where every time step is a day or more
     timestamps = _timestamps(index)
     horizon = len(timestamps)
-    steps_per_day = pd.Timedelta(days=1) / get_time_step(index)
+    step = get_time_step(index)
+    if step >= pd.Timedelta(days=1):
+        return
+    steps_per_day = pd.Timedelta(days=1) / step
     dates = [timestamp.date() for timestamp in timestamps]
     day_starts = [i for i in range(1, horizon) if dates[i] != dates[i - 1]]
     ymin, ymax = ax.get_ylim()
@@ -173,16 +215,21 @@ def plot_day_end_lines(ax, index):
 
 
 def set_time_ticks(ax, index):
-    # ticks at multiples of whole days from the forecast start, labeled with the hours since the start
+    # the time since the forecast start on the x-axis (whose positions are the time steps), in a unit that fits
+    # the time step and the horizon (days, hours or minutes); forecasts over at least two days of data with
+    # several time steps per day get ticks at multiples of whole days
     step = get_time_step(index)
     horizon = len(index)
+    unit_name, unit = _time_unit(step, horizon)
     steps_per_day = pd.Timedelta(days=1) / step
-    if steps_per_day >= 1 and float(steps_per_day).is_integer():
+    if unit_name == "h" and float(steps_per_day).is_integer() and step * horizon >= pd.Timedelta(days=2):
         n_days = horizon / steps_per_day
         days_per_tick = max(1, int(np.ceil(n_days / MAX_DAY_TICKS)))
         ticks = list(range(0, horizon + 1, int(steps_per_day) * days_per_tick))
-        ax.set_xticks(ticks, [f"{tick * step / pd.Timedelta(hours=1):g}" for tick in ticks])
-    ax.set_xlabel("Time [h]")
+        ax.set_xticks(ticks, [f"{tick * step / unit:g}" for tick in ticks])
+    else:
+        ax.xaxis.set_major_formatter(FuncFormatter(lambda position, _: f"{position * step / unit:g}"))
+    ax.set_xlabel(f"Time [{unit_name}]")
 
 
 def plot_explanation(
@@ -190,24 +237,51 @@ def plot_explanation(
         mode: str = "all",
         actual: Optional[pd.Series] = None,
         title: Optional[str] = None,
-        unit: str = "MW",
+        unit: Optional[str] = None,
         alpha: float = 0.6,
         figsize=(12, 4),
         ax=None,
-        path: Optional[str] = None
+        path: Optional[str] = None,
+        colors: Optional[Dict[str, str]] = None,
+        target: Optional[str] = None,
+        xlabel: Optional[str] = None
 ):
     """
     Plots an explanation from SHAPformer.explain as a stacked area chart around the base value.
     Positive SHAP values are stacked above the base, negative ones below it, so the prediction
     lies between the upper and lower edge of the stack.
 
+    The explanation needs "base" (one value per forecasted time step) and "shap_values" (a dataframe or a
+    dictionary with one column per feature group); "prediction" is optional (default: base + the sum of the
+    SHAP values), as is "past". Besides pandas objects, they may be lists or arrays, e.g. for ground truth
+    explanations.
+    Time axis: if the forecast is indexed by timestamps (any time step, e.g. 15 minutes, hours or days), it shows
+    the time since the forecast start in days, hours or minutes, with dashed lines and names of the days for
+    data with several time steps per day. Without timestamps, it shows the time steps.
+    xlabel: optional label of the time axis instead of the default ("Time [h]", "Time step", ...).
+    target: the name of the target; by default the first column of explanation["past"], if it is there.
+    It is needed for the name and color of the past target's group: with a single period, the group is named
+    after the target, and in mode "load", the summed periods are named after the target (or "target" if
+    the target is not known).
+
     mode: "all" shows every feature group, "load" sums the past periods of the target into one group
     (named after the target), "periods" (or "days") sums all other features into one group.
-    unit: the unit of the target, used in the axis label (e.g. "€/MWh" for prices).
-    The time axis is derived from the timestamps of the forecast (any time step, e.g. hours or 15 minutes).
+    unit: the unit of the target, used in the axis label (e.g. "MW" for load, "€/MWh" for prices); default: none.
+    colors: optional colors of feature groups by name (any matplotlib color), e.g. {"temperature": "orange"},
+    also for periods ("period 1") and the summarized groups (the target in mode "load", "other" in mode
+    "periods"). Groups without a color here keep their default color (FEATURE_COLORS, green shades for periods).
     """
     shap_values = explanation["shap_values"]
-    target = _get_target(explanation)
+    if not isinstance(shap_values, pd.DataFrame):
+        shap_values = pd.DataFrame(shap_values)
+    base = np.asarray(explanation["base"], dtype=float)
+    if explanation.get("prediction") is not None:
+        prediction = np.asarray(explanation["prediction"], dtype=float)
+    else:
+        prediction = base + shap_values.sum(axis=1).to_numpy()
+    if target is None and "past" in explanation:
+        target = _get_target(explanation)
+    target = target if target is not None else "target"  # the name of the summed periods in mode "load"
     if mode == "load":
         shap_values = summarize_load_impact(shap_values, target)
     elif mode in ("periods", "days"):
@@ -215,8 +289,6 @@ def plot_explanation(
     elif mode != "all":
         raise ValueError(f"Unknown mode '{mode}', must be 'all', 'load' or 'periods'.")
 
-    base = explanation["base"].to_numpy()
-    prediction = explanation["prediction"].to_numpy()
     horizon = len(base)
     x = np.arange(horizon)
 
@@ -230,7 +302,9 @@ def plot_explanation(
         values = shap_values[feature].to_numpy()
         positive = np.clip(values, a_min=0, a_max=None)
         negative = np.clip(values, a_min=None, a_max=0)
-        if feature == target:
+        if colors is not None and feature in colors:
+            color = colors[feature]
+        elif feature == target:
             color = FEATURE_COLORS.get(target, FEATURE_COLORS["load"])
         else:
             color = get_color(feature, n_periods)
@@ -244,15 +318,22 @@ def plot_explanation(
     if actual is not None:
         ax.plot(x, np.asarray(actual), color=PREDICTION_COLOR, linestyle="--", label="actual")
 
-    index = explanation["base"].index
-    set_time_ticks(ax, index)
+    index = _forecast_index(explanation)
+    timestamps = has_timestamps(index)
+    if timestamps:
+        set_time_ticks(ax, index)
+    else:
+        ax.set_xlabel("Time step")
+    if xlabel is not None:
+        ax.set_xlabel(xlabel)
     ax.set_xlim(0, horizon)
     ax.set_ylabel(f"Prediction [{unit}]" if unit else "Prediction")
     if title is not None:
         ax.set_title(title)
     ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1), fontsize=9)
 
-    plot_day_end_lines(ax, index)
+    if timestamps:
+        plot_day_end_lines(ax, index)
 
     if path is not None:
         ax.figure.savefig(path, bbox_inches="tight")
@@ -323,7 +404,7 @@ def plot_dependence(
         feature: str,
         color_by: Optional[str] = None,
         horizon: Optional[int] = 24,
-        unit: str = "MW",
+        unit: Optional[str] = None,
         jitter: float = 0.3,
         dot_size: float = 5,
         title: Optional[str] = None,
@@ -341,6 +422,7 @@ def plot_dependence(
     Discrete (integer) features are jittered horizontally, and their mean SHAP values are drawn as a line.
     color_by: optional second feature (or "prediction") that colors the dots.
     horizon: forecast step to plot, counted from 1 (24 = the 24th predicted value); None plots all steps.
+    unit: the unit of the target, used in the axis labels (e.g. "MW" for load); default: none.
     """
     explanations = list(explanations)
     target = _get_target(explanations[0])
