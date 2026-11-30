@@ -108,11 +108,10 @@ class SHAPformer(nn.Module):
             self,
             target: str,
             feature_categories: Dict[str, Optional[int]],
-            d_model: int,
-            n_layers: int,
-            n_heads: int,
+            d_model: int = 128,
+            n_layers: int = 2,
+            n_heads: int = 4,
             output_dimensions: int = 1,
-            embedding: str = "attention",
             instance_norm: str = "none",
             input_length: Optional[int] = None,
             horizon: int = HORIZON,
@@ -156,21 +155,20 @@ class SHAPformer(nn.Module):
         self.n_layers = n_layers
         self.n_heads = n_heads
         self.d_model = d_model
-        if embedding == "attention":
-            # the dummy feature is needed when all encoder features of a time step are masked, which only happens
-            # with a single period (the past target is masked as a feature, without masking time steps)
-            self.encoder_embedding = FeatureEmbedding(
-                feature_names=encoder_feature_names,
-                categories=encoder_categories,
-                dim=d_model,
-                dummy_feature=True
-            )
-            self.decoder_embedding = FeatureEmbedding(
-                feature_names=decoder_feature_names,
-                categories=decoder_categories,
-                dim=d_model,
-                dummy_feature=True
-            )
+        # the dummy feature is needed when all encoder features of a time step are masked, which only happens
+        # with a single period (the past target is masked as a feature, without masking time steps)
+        self.encoder_embedding = FeatureEmbedding(
+            feature_names=encoder_feature_names,
+            categories=encoder_categories,
+            dim=d_model,
+            dummy_feature=True
+        )
+        self.decoder_embedding = FeatureEmbedding(
+            feature_names=decoder_feature_names,
+            categories=decoder_categories,
+            dim=d_model,
+            dummy_feature=True
+        )
         self.positional_encoding = PositionalEncoding(d_model, max_len=max(1000, input_length, horizon))
         self.transformer = Transformer(
             d_model=d_model,
